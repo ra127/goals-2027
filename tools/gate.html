@@ -3,6 +3,7 @@
 <title>Our 2027 goals</title>
 <meta name="viewport" content="width=device-width,initial-scale=1">
 <meta name="robots" content="noindex,nofollow">
+<meta name="apple-mobile-web-app-title" content="Goals">
 <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Young+Serif&family=Figtree:wght@400;600&display=swap">
 <style>
 :root{color-scheme:light dark;--bg:light-dark(#f2f5f1,#0d1b24);--ink:light-dark(#1c2b3a,#e9eff0);--soft:light-dark(#5a6b78,#9fb2bb);--deep:light-dark(#0f6b5c,#5cc9ad);--on:light-dark(#fff,#0d1b24);--line:light-dark(#d6dfd9,#22394a)}
@@ -13,42 +14,117 @@ label{display:block;font-weight:600;font-size:14px;margin:16px 0 6px}
 input:not([type=checkbox]){display:block;width:100%;min-height:46px;padding:0 10px;font:inherit;color:inherit;border:2px solid var(--line);border-radius:12px;background:var(--bg)}
 .check{display:flex;gap:8px;align-items:center;font-weight:400}
 button{margin-top:22px;width:100%;min-height:46px;border:0;border-radius:12px;background:var(--deep);color:var(--on);font:inherit;font-weight:600;cursor:pointer}
-#msg{margin-top:12px;min-height:1.5em}
+.msg{margin-top:12px;min-height:1.5em}a{color:var(--deep)}
 </style></head><body>
-<main><form id="login" autocomplete="on" hidden>
-<h1>Our 2027 goals</h1><p>Enter your passphrase (the same one as Investments).</p>
-<label for="u">Username</label><input id="u" name="username" autocomplete="username" value="rabah" required>
-<label for="p">Passphrase</label><input id="p" name="password" type="password" autocomplete="current-password" required autofocus>
+<main>
+<form id="login" autocomplete="on" hidden>
+<h1>Our 2027 goals</h1><p>Enter your passphrase.</p>
+<label for="u">Username</label><input id="u" name="username" autocomplete="username" required>
+<label for="p">Passphrase</label><input id="p" name="password" type="password" autocomplete="current-password" required>
 <label class="check"><input id="trust" type="checkbox" checked> Remember this device</label>
-<button type="submit">Unlock</button><p id="msg" role="status"></p>
-</form></main>
+<button type="submit">Unlock</button><p id="msg" class="msg" role="status"></p>
+</form>
+<form id="setup" hidden>
+<h1>Set up syncing</h1><p>Do this once, on your own phone. Ticks then save to GitHub, so both phones show the same progress.</p>
+<label for="tok">GitHub access key</label><input id="tok" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="github_pat_…">
+<label for="hp">Second passphrase</label><input id="hp" type="password" autocomplete="new-password" placeholder="Leave empty to keep the current one">
+<label for="hp2">Second passphrase again</label><input id="hp2" type="password" autocomplete="new-password">
+<button type="submit">Save and open goals</button><p id="smsg" class="msg" role="status"></p>
+</form>
+</main>
 <script>
 {
-// The page below is encrypted. keys.json is the same as on the Investments dashboard (ra127/2027),
-// so the same passphrase opens both. Rebuild with: python3 tools/lock.py <plain page.html>
-const KEYS=/*KEYS*/null, BLOB=/*BLOB*/null;
-const b64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
-async function unlock(pass){
- const w=KEYS.wrapped,base=await crypto.subtle.importKey('raw',new TextEncoder().encode(pass.normalize('NFC')),'PBKDF2',false,['deriveKey']);
- const k=await crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt:b64(w.salt),iterations:w.iter||600000},base,{name:'AES-GCM',length:256},false,['decrypt']);
- const pk=await crypto.subtle.decrypt({name:'AES-GCM',iv:b64(w.iv)},k,b64(w.ct));
- return crypto.subtle.importKey('pkcs8',pk,{name:'RSA-OAEP',hash:'SHA-256'},false,['decrypt'])}
-async function open(priv){
- const raw=await crypto.subtle.decrypt({name:'RSA-OAEP'},priv,b64(BLOB.ek)),aes=await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['decrypt']);
- const html=new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:b64(BLOB.iv)},aes,b64(BLOB.ct)));
- document.open();document.write(html);document.close()}
-// Remembered device: the unlocked key stays in this browser as a non-extractable key. Open the page with #lock to forget it.
-const db=()=>new Promise((res,rej)=>{const r=indexedDB.open('goals-lock',1);r.onupgradeneeded=()=>r.result.createObjectStore('k');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
+// The goals page has its own key pair (GK). Its private key opens with the Investments passphrase
+// (through the Investments key in IK), or with a second passphrase (a copy saved by the setup
+// screen in access.json on the "data" branch). Second passphrase opens nothing else.
+// Ticks are saved encrypted in data.enc.json on the "data" branch. Rebuild with: python3 tools/lock.py <page.html>
+const IK=/*IK*/null, GK=/*GK*/null, BLOB=/*BLOB*/null;
+const REPO='ra127/goals-2027', API='https://api.github.com/repos/'+REPO+'/', BR='data';
+const d64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0)), e64=b=>{b=new Uint8Array(b);let s='';for(let i=0;i<b.length;i+=32768)s+=String.fromCharCode(...b.subarray(i,i+32768));return btoa(s)};
+const C=crypto.subtle, OAEP={name:'RSA-OAEP',hash:'SHA-256'}, enc=new TextEncoder(), dec=new TextDecoder();
+const passKey=async(pass,salt,iter,use)=>C.deriveKey({name:'PBKDF2',hash:'SHA-256',salt,iterations:iter},await C.importKey('raw',enc.encode(pass.normalize('NFC')),'PBKDF2',false,['deriveKey']),{name:'AES-GCM',length:256},false,use);
+const aesOpen=async(raw,iv,ct)=>C.decrypt({name:'AES-GCM',iv:d64(iv)},await C.importKey('raw',raw,'AES-GCM',false,['decrypt']),d64(ct));
+const toPriv=(pk,x)=>C.importKey('pkcs8',pk,OAEP,!!x,['decrypt']);
+async function viaRabah(pass){const w=IK.wrapped,k=await passKey(pass,d64(w.salt),w.iter||600000,['decrypt']);
+ const inv=await toPriv(await C.decrypt({name:'AES-GCM',iv:d64(w.iv)},k,d64(w.ct)));
+ return aesOpen(await C.decrypt(OAEP,inv,d64(GK.rabah.ek)),GK.rabah.iv,GK.rabah.ct)}
+async function viaSlot(s,pass){const k=await passKey(pass,d64(s.salt),s.iter,['decrypt']);return C.decrypt({name:'AES-GCM',iv:d64(s.iv)},k,d64(s.ct))}
+async function makeSlot(pk,pass){const salt=crypto.getRandomValues(new Uint8Array(16)),iv=crypto.getRandomValues(new Uint8Array(12)),iter=600000;
+ const k=await passKey(pass,salt,iter,['encrypt']);return{salt:e64(salt),iv:e64(iv),iter,ct:e64(await C.encrypt({name:'AES-GCM',iv},k,pk))}}
+let pubKey;const pub=async()=>pubKey||(pubKey=await C.importKey('spki',d64(GK.pub),OAEP,false,['encrypt']));
+async function seal(obj){const raw=crypto.getRandomValues(new Uint8Array(32)),iv=crypto.getRandomValues(new Uint8Array(12));
+ const k=await C.importKey('raw',raw,'AES-GCM',false,['encrypt']);
+ return{v:1,ek:e64(await C.encrypt(OAEP,await pub(),raw)),iv:e64(iv),ct:e64(await C.encrypt({name:'AES-GCM',iv},k,enc.encode(JSON.stringify(obj))))}}
+async function unseal(priv,b){return dec.decode(await aesOpen(await C.decrypt(OAEP,priv,d64(b.ek)),b.iv,b.ct))}
+
+// GitHub contents API on the data branch.
+const gh=(path,tok,opt={})=>fetch(API+path,{cache:'no-store',...opt,headers:{Accept:'application/vnd.github+json',...(tok?{Authorization:'Bearer '+tok}:{}),...opt.headers}});
+const utf=s=>dec.decode(d64(s.replace(/\s/g,'')));
+async function getFile(name,tok){const r=await gh('contents/'+name+'?ref='+BR,tok);if(r.status===404)return{sha:null,json:null};if(!r.ok)throw new Error('GitHub '+r.status);const j=await r.json();return{sha:j.sha,json:JSON.parse(utf(j.content))}}
+async function putFile(name,tok,obj,sha,msg){return gh('contents/'+name,tok,{method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({message:msg,branch:BR,content:e64(enc.encode(JSON.stringify(obj))),...(sha?{sha}:{})})})}
+async function access(){try{return(await getFile('access.json')).json}catch{return null}}
+
+function makeSync(priv,token){
+ const S={ready:true,onRemote:null,onError:null},queue=[];let timer=null,busy=null,waiters=[];
+ const blank=()=>({marks:{},days:{},steps:{}});
+ const apply=(s,ops)=>{for(const[c,id,v]of ops){s[c]=s[c]||{};if(v)s[c][id]=v;else delete s[c][id]}return s};
+ async function read(){const f=await getFile('data.enc.json',token);return{sha:f.sha,state:f.json?JSON.parse(await unseal(priv,f.json)):blank()}}
+ S.load=async()=>{const r=await read();return r.sha?r.state:null};
+ S.refresh=async()=>{if(busy||queue.length)return;try{const r=await read();if(!busy&&!queue.length)S.onRemote?.(r.state)}catch{}};
+ async function flush(){timer=null;if(busy){timer=setTimeout(flush,800);return}const ops=queue.splice(0),w=waiters.splice(0);
+  busy=(async()=>{for(let i=0;i<6;i++){const r=await read(),s=apply(r.state,ops),res=await putFile('data.enc.json',token,await seal(s),r.sha,'Update ticks');
+    if(res.ok){S.onRemote?.(apply(structuredClone(s),queue));return}
+    if(res.status!==409&&res.status!==422)throw new Error('GitHub '+res.status);
+    await new Promise(z=>setTimeout(z,400+Math.random()*800))}throw new Error('Too many conflicts')})();
+  try{await busy;w.forEach(x=>x[0]())}catch(e){queue.unshift(...ops);w.forEach(x=>x[1](e))}finally{busy=null;if(queue.length&&!timer)timer=setTimeout(flush,1500)}}
+ S.save=(c,id,v)=>new Promise((ok,no)=>{queue.push([c,id,v]);waiters.push([ok,no]);if(!timer&&!busy)timer=setTimeout(flush,700);else if(!timer)timer=setTimeout(flush,1500)});
+ return S}
+
+// Remembered device: the goals private key stays in this browser as a non-extractable key. Open with #lock to forget it.
+const db=()=>new Promise((res,rej)=>{const r=indexedDB.open('goals-lock',2);r.onupgradeneeded=()=>{if(!r.result.objectStoreNames.contains('k'))r.result.createObjectStore('k')};r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
 const kv=async(mode,f)=>{try{const d=await db();return await new Promise(res=>{const t=d.transaction('k',mode),q=f(t.objectStore('k'));t.oncomplete=()=>res(q.result);t.onerror=()=>res(null)})}catch{return null}};
 const $=i=>document.getElementById(i);
+
+async function open(priv,acc){
+ let token=null;if(acc?.token)try{token=JSON.parse(await unseal(priv,acc.token)).token}catch{}
+ if(token)window.goalsSync=makeSync(priv,token);
+ const html=await unseal(priv,BLOB);document.open();document.write(html);document.close()}
+
+const setupWanted=location.hash==='#setup';
 (async()=>{
- if(location.hash==='#lock'){await kv('readwrite',s=>s.delete('priv'));history.replaceState(null,'',location.pathname+location.search)}
- const saved=await kv('readonly',s=>s.get('priv'));
- if(saved){try{await open(saved);return}catch{await kv('readwrite',s=>s.delete('priv'))}}
- $('login').hidden=false;$('p').focus()})();
-$('login').addEventListener('submit',async e=>{e.preventDefault();$('msg').textContent='Unlocking...';let priv;
- try{priv=await unlock($('p').value)}catch{$('msg').textContent='Wrong passphrase.';return}
- await kv('readwrite',s=>$('trust').checked?s.put(priv,'priv'):s.delete('priv'));
- try{await open(priv)}catch{$('msg').textContent="Unlocked, but the page didn't open."}});
+ if(location.hash==='#lock'){await kv('readwrite',s=>s.delete('gpriv'));history.replaceState(null,'',location.pathname+location.search)}
+ const saved=setupWanted?null:await kv('readonly',s=>s.get('gpriv'));
+ if(saved){try{await open(saved,await access());return}catch{await kv('readwrite',s=>s.delete('gpriv'))}}
+ $('login').hidden=false;$('u').focus()})();
+
+let pk8=null;
+$('login').addEventListener('submit',async e=>{e.preventDefault();$('msg').textContent='Unlocking...';
+ const pass=$('p').value,acc=await access();let viaR=false;
+ try{pk8=await viaRabah(pass);viaR=true}catch{try{if(!acc?.h)throw 0;pk8=await viaSlot(acc.h,pass)}catch{$('msg').textContent='Wrong passphrase.';return}}
+ const priv=await toPriv(pk8);
+ await kv('readwrite',s=>$('trust').checked?s.put(priv,'gpriv'):s.delete('gpriv'));
+ if(setupWanted&&viaR){$('login').hidden=true;$('setup').hidden=false;$('tok').focus();return}
+ if(setupWanted){$('msg').textContent='Only the Investments passphrase can change the setup.';return}
+ try{await open(priv,acc)}catch{$('msg').textContent="Unlocked, but the page didn't open."}});
+
+$('setup').addEventListener('submit',async e=>{e.preventDefault();const m=$('smsg'),tok=$('tok').value.trim(),hp=$('hp').value,hp2=$('hp2').value;
+ if(hp!==hp2){m.textContent="The two passphrases don't match.";return}
+ if(hp&&hp.length<10){m.textContent="Use at least 10 characters for Second passphrase.";return}
+ m.textContent='Checking the access key...';
+ try{
+  const old=await getFile('access.json',tok||undefined).catch(()=>({sha:null,json:null}));
+  const a=old.json||{};const priv=await toPriv(pk8);
+  let t=tok;if(!t&&a.token)t=JSON.parse(await unseal(priv,a.token)).token;
+  if(!t){m.textContent='Paste the GitHub access key first.';return}
+  const repo=await gh('',t);if(!repo.ok){m.textContent=repo.status===401?'GitHub says this access key is wrong or has expired. Make a new one and try again.':"GitHub refused this access key ("+repo.status+"). Check that it has access to goals-2027.";return}
+  const ref=await gh('git/ref/heads/'+BR,t);
+  if(ref.status===404){const main=await(await gh('git/ref/heads/main',t)).json();
+   const mk=await gh('git/refs',t,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ref:'refs/heads/'+BR,sha:main.object.sha})});
+   if(!mk.ok){m.textContent="Couldn't create the data branch ("+mk.status+"). The access key needs Contents: Read and write.";return}}
+  a.v=1;a.token=await seal({token:t});if(hp)a.h=await makeSlot(pk8,hp);
+  const cur=await getFile('access.json',t);const r=await putFile('access.json',t,a,cur.sha,'Update sync setup');
+  if(!r.ok){m.textContent="Couldn't save the setup ("+r.status+"). The access key needs Contents: Read and write.";return}
+  m.textContent='Saved. Opening your goals...';history.replaceState(null,'',location.pathname+location.search);await open(priv,a)
+ }catch(err){m.textContent='Setup failed: '+err.message}});
 }
 </script></body></html>
