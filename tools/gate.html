@@ -1,0 +1,53 @@
+<!DOCTYPE html>
+<html lang="en"><head><meta charset="utf-8">
+<title>Our 2027 goals</title>
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<meta name="robots" content="noindex,nofollow">
+<style>
+:root{color-scheme:light dark;--bg:light-dark(#fff,#06222d);--ink:light-dark(#06303f,#e6f7fa);--soft:light-dark(#47656f,#a3c3cc);--deep:light-dark(#0b7488,#5fd0de);--on:light-dark(#fff,#06222d);--line:light-dark(#bfdde3,#1f4a59)}
+*{box-sizing:border-box}body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.5 system-ui,sans-serif}
+main{min-height:100svh;display:grid;place-items:center;padding:24px 20px}form{width:min(400px,100%)}
+h1{margin:0 0 6px;font-size:32px}p{margin:0;color:var(--soft)}
+label{display:block;font-weight:600;font-size:14px;margin:16px 0 6px}
+input:not([type=checkbox]){display:block;width:100%;min-height:46px;padding:0 10px;font:inherit;color:inherit;border:2px solid var(--line);border-radius:8px;background:var(--bg)}
+.check{display:flex;gap:8px;align-items:center;font-weight:400}
+button{margin-top:22px;width:100%;min-height:46px;border:0;border-radius:8px;background:var(--deep);color:var(--on);font:inherit;font-weight:600;cursor:pointer}
+#msg{margin-top:12px;min-height:1.5em}
+</style></head><body>
+<main><form id="login" autocomplete="on" hidden>
+<h1>Our 2027 goals</h1><p>Enter your passphrase (the same one as Investments).</p>
+<label for="u">Username</label><input id="u" name="username" autocomplete="username" value="rabah" required>
+<label for="p">Passphrase</label><input id="p" name="password" type="password" autocomplete="current-password" required autofocus>
+<label class="check"><input id="trust" type="checkbox" checked> Remember this device</label>
+<button type="submit">Unlock</button><p id="msg" role="status"></p>
+</form></main>
+<script>
+{
+// The page below is encrypted. keys.json is the same as on the Investments dashboard (ra127/2027),
+// so the same passphrase opens both. Rebuild with: python3 tools/lock.py <plain page.html>
+const KEYS=/*KEYS*/null, BLOB=/*BLOB*/null;
+const b64=s=>Uint8Array.from(atob(s),c=>c.charCodeAt(0));
+async function unlock(pass){
+ const w=KEYS.wrapped,base=await crypto.subtle.importKey('raw',new TextEncoder().encode(pass.normalize('NFC')),'PBKDF2',false,['deriveKey']);
+ const k=await crypto.subtle.deriveKey({name:'PBKDF2',hash:'SHA-256',salt:b64(w.salt),iterations:w.iter||600000},base,{name:'AES-GCM',length:256},false,['decrypt']);
+ const pk=await crypto.subtle.decrypt({name:'AES-GCM',iv:b64(w.iv)},k,b64(w.ct));
+ return crypto.subtle.importKey('pkcs8',pk,{name:'RSA-OAEP',hash:'SHA-256'},false,['decrypt'])}
+async function open(priv){
+ const raw=await crypto.subtle.decrypt({name:'RSA-OAEP'},priv,b64(BLOB.ek)),aes=await crypto.subtle.importKey('raw',raw,'AES-GCM',false,['decrypt']);
+ const html=new TextDecoder().decode(await crypto.subtle.decrypt({name:'AES-GCM',iv:b64(BLOB.iv)},aes,b64(BLOB.ct)));
+ document.open();document.write(html);document.close()}
+// Remembered device: the unlocked key stays in this browser as a non-extractable key. Open the page with #lock to forget it.
+const db=()=>new Promise((res,rej)=>{const r=indexedDB.open('goals-lock',1);r.onupgradeneeded=()=>r.result.createObjectStore('k');r.onsuccess=()=>res(r.result);r.onerror=()=>rej(r.error)});
+const kv=async(mode,f)=>{try{const d=await db();return await new Promise(res=>{const t=d.transaction('k',mode),q=f(t.objectStore('k'));t.oncomplete=()=>res(q.result);t.onerror=()=>res(null)})}catch{return null}};
+const $=i=>document.getElementById(i);
+(async()=>{
+ if(location.hash==='#lock'){await kv('readwrite',s=>s.delete('priv'));history.replaceState(null,'',location.pathname+location.search)}
+ const saved=await kv('readonly',s=>s.get('priv'));
+ if(saved){try{await open(saved);return}catch{await kv('readwrite',s=>s.delete('priv'))}}
+ $('login').hidden=false;$('p').focus()})();
+$('login').addEventListener('submit',async e=>{e.preventDefault();$('msg').textContent='Unlocking...';let priv;
+ try{priv=await unlock($('p').value)}catch{$('msg').textContent='Wrong passphrase.';return}
+ await kv('readwrite',s=>$('trust').checked?s.put(priv,'priv'):s.delete('priv'));
+ try{await open(priv)}catch{$('msg').textContent="Unlocked, but the page didn't open."}});
+}
+</script></body></html>
